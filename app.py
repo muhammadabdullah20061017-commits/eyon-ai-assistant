@@ -1,7 +1,8 @@
-# Project Title: EYON - Cloud Voice and Web Personal AI Assistant
+# Project Title: EYON - Cloud Voice, Vision & Study AI Assistant
 # Author: Muhammad Abdullah Razzaq
 # Program: BS Data Science (UET Lahore, Faisalabad Campus)
 
+import os
 import io
 import time
 import datetime
@@ -17,6 +18,7 @@ st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 NOTES_FILE = "eyon_notes.txt"
 TASKS_FILE = "eyon_tasks.txt"
 QUIZ_FILE = "study_notes.txt"
+MEMORY_FILE = "eyon_memory.txt"
 
 # Knowledge base dictionary for basic questions
 knowledge_base = {
@@ -80,6 +82,91 @@ def make_voice_audio(text, voice_on):
         return audio_buffer.getvalue()
     except Exception:
         return None
+
+
+# Smart Image and Screenshot Analyzer using Gemini AI
+def analyze_uploaded_image(uploaded_file, prompt):
+    if uploaded_file is None:
+        return "Please upload an image or screenshot from the sidebar first!"
+
+    api_key = ""
+    try:
+        api_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+
+    if api_key == "":
+        return "API Key not found! Please add `GEMINI_API_KEY` in Streamlit App Secrets."
+
+    try:
+        from google import genai
+        from PIL import Image
+
+        img = Image.open(uploaded_file)
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[img, prompt]
+        )
+        return response.text
+    except Exception as e:
+        return f"Could not analyze image: {e}"
+
+
+# Smart Memory functions
+def save_memory_item(text):
+    clean = text.strip()
+    if clean == "":
+        return "Nothing to remember."
+    with open(MEMORY_FILE, "a", encoding="utf-8") as file:
+        file.write(clean + "\n")
+    return f"Got it! I will remember: **{clean}**"
+
+
+def get_all_memories():
+    try:
+        with open(MEMORY_FILE, "r", encoding="utf-8") as file:
+            items = [line.strip() for line in file.readlines() if line.strip() != ""]
+        if len(items) == 0:
+            return "My memory is empty. Type 'remember ...' to save something!"
+        output = "Here is what I remember:\n"
+        for i, item in enumerate(items, start=1):
+            output += f"  {i}. {item}\n"
+        return output.strip()
+    except FileNotFoundError:
+        return "My memory is empty. Type 'remember ...' to save something!"
+
+
+def search_memory(question):
+    try:
+        with open(MEMORY_FILE, "r", encoding="utf-8") as file:
+            items = [line.strip() for line in file.readlines() if line.strip() != ""]
+    except FileNotFoundError:
+        return None
+
+    ignore_words = {
+        "what", "is", "my", "the", "a", "an", "who", "when", "where",
+        "tell", "me", "about", "do", "you", "remember", "kya", "hai", "mera", "meri", "kab"
+    }
+    q_words = [w for w in question.split() if w not in ignore_words]
+    if len(q_words) == 0:
+        return None
+
+    best_match = None
+    best_score = 0
+    for item in items:
+        item_lower = item.lower()
+        score = 0
+        for w in q_words:
+            if w in item_lower:
+                score += 1
+        if score > best_score:
+            best_score = score
+            best_match = item
+
+    if best_match is not None and best_score > 0:
+        return f"From my memory: **{best_match}**"
+    return None
 
 
 # Send WhatsApp or Email message using browser links
@@ -214,6 +301,8 @@ def start_study_quiz():
 def get_help_text():
     return (
         "Here is everything I can do:\n"
+        "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
+        "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
         "- **add quiz notes / start quiz** -> Paste paper notes & take a live quiz\n"
         "- **add task / show tasks / done task / clear tasks** -> To-Do task manager\n"
         "- **set timer 10 seconds** -> Live countdown timer on screen\n"
@@ -304,7 +393,7 @@ def search_and_open(command):
 
 
 # Main reply function
-def generate_reply(raw_text):
+def generate_reply(raw_text, uploaded_image=None):
     command = raw_text.lower().strip().rstrip("?!.")
     user_name = st.session_state.user_name
     chat_state = st.session_state.chat_state
@@ -318,6 +407,11 @@ def generate_reply(raw_text):
             st.session_state.user_name = raw_text.strip()
         st.session_state.chat_state = "normal"
         return get_greeting(st.session_state.user_name)
+
+    # Save memory state
+    if chat_state == "save_memory":
+        st.session_state.chat_state = "normal"
+        return save_memory_item(raw_text)
 
     # Save study notes for quiz
     if chat_state == "save_quiz_notes":
@@ -411,13 +505,39 @@ def generate_reply(raw_text):
         st.session_state.chat_state = "normal"
         return solve_math(command)
 
+    # Smart Image / Screenshot Analyzer check
+    image_keywords = [
+        "image", "photo", "pic", "picture", "screenshot", "screen",
+        "analyze", "explain", "read", "solve", "error", "diagram",
+        "tasveer", "samjhao", "parho", "dekho", "what is this"
+    ]
+    if "analyze image" in command or (uploaded_image is not None and any(w in command for w in image_keywords)):
+        return analyze_uploaded_image(uploaded_image, raw_text)
+
+    # Smart Memory commands
+    if command.startswith("remember "):
+        fact = raw_text.strip()[9:].strip()
+        return save_memory_item(fact)
+    elif command.startswith("yaad rakho "):
+        fact = raw_text.strip()[11:].strip()
+        return save_memory_item(fact)
+    elif command in ["remember", "save memory", "add memory"]:
+        st.session_state.chat_state = "save_memory"
+        return "What should I remember? Type or speak it now:"
+    elif "show memory" in command or "my memory" in command or "what do you remember" in command:
+        return get_all_memories()
+    elif "clear memory" in command or "forget everything" in command:
+        with open(MEMORY_FILE, "w", encoding="utf-8") as file:
+            file.write("")
+        return "All saved memories have been cleared."
+
     # Normal command checks
     if command == "help":
         return get_help_text()
     elif command in ["hi", "hello", "hey", "salam", "assalam o alaikum"]:
         return f"Hello {user_name}! How can I help you today?"
     elif "who are you" in command or "your name" in command:
-        return "I am EYON, your Cloud Voice and Web personal assistant."
+        return "I am EYON, your Cloud Voice, Vision and Study personal assistant."
     elif "add quiz" in command or "quiz notes" in command or "study notes" in command or "paper notes" in command:
         st.session_state.chat_state = "save_quiz_notes"
         return (
@@ -470,12 +590,17 @@ def generate_reply(raw_text):
         if question in command:
             return answer
 
+    # Search Smart Memory before giving fallback answer
+    mem_reply = search_memory(command)
+    if mem_reply:
+        return mem_reply
+
     return "I don't know that yet. Type 'help' or check the sidebar commands."
 
 
 # Streamlit web interface
 st.title("EYON - Personal AI Assistant")
-st.caption("Cloud Voice & Study Assistant | Created by Muhammad Abdullah Razzaq")
+st.caption("Cloud Voice, Vision & Study Assistant | Created by Muhammad Abdullah Razzaq")
 
 quick_command = None
 
@@ -491,6 +616,21 @@ with st.sidebar:
         st.session_state.chat_state = "normal"
         st.session_state.last_reply_audio = None
         st.rerun()
+
+    st.divider()
+    st.subheader("Smart Image / Screen Analyzer")
+    uploaded_image = st.file_uploader("Upload Image or Screenshot", type=["png", "jpg", "jpeg"])
+    if uploaded_image is not None:
+        st.image(uploaded_image, width=180)
+        if st.button("Analyze Image", use_container_width=True):
+            quick_command = "analyze image and explain what is in it clearly"
+
+    st.divider()
+    st.subheader("Smart Memory")
+    if st.button("Save Memory", use_container_width=True):
+        quick_command = "save memory"
+    if st.button("Show Memory", use_container_width=True):
+        quick_command = "show memory"
 
     st.divider()
     st.subheader("Study & Tasks")
@@ -565,7 +705,7 @@ final_input = typed_prompt or spoken_prompt or quick_command
 
 if final_input:
     st.session_state.messages.append({"role": "user", "content": final_input})
-    reply = generate_reply(final_input)
+    reply = generate_reply(final_input, uploaded_image)
     st.session_state.messages.append({"role": "assistant", "content": reply})
     st.session_state.last_reply_audio = make_voice_audio(reply, voice_enabled)
     st.rerun()
