@@ -113,6 +113,31 @@ def analyze_uploaded_image(uploaded_file, prompt):
         return f"Could not analyze image: {e}"
 
 
+# General AI brain to answer any question
+def ask_ai_brain(question):
+    api_key = ""
+    try:
+        api_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+
+    if api_key == "":
+        return "Please add `GEMINI_API_KEY` in Streamlit App Secrets to ask general questions."
+
+    try:
+        from google import genai
+
+        client = genai.Client(api_key=api_key)
+        prompt = "You are EYON, a smart personal AI assistant. Answer clearly in 2 to 3 short sentences: " + question
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt
+        )
+        return response.text
+    except Exception as e:
+        return f"Sorry, AI could not answer right now: {e}"
+
+
 # Smart Memory functions
 def save_memory_item(text):
     clean = text.strip()
@@ -301,6 +326,7 @@ def start_study_quiz():
 def get_help_text():
     return (
         "Here is everything I can do:\n"
+        "- **Ask Any Question** -> Ask EYON anything (AI-powered answers)\n"
         "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
         "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
         "- **add quiz notes / start quiz** -> Paste paper notes & take a live quiz\n"
@@ -590,12 +616,12 @@ def generate_reply(raw_text, uploaded_image=None):
         if question in command:
             return answer
 
-    # Search Smart Memory before giving fallback answer
+    # Search Smart Memory before asking general AI
     mem_reply = search_memory(command)
     if mem_reply:
         return mem_reply
 
-    return "I don't know that yet. Type 'help' or check the sidebar commands."
+    return ask_ai_brain(raw_text)
 
 
 # Streamlit web interface
