@@ -105,7 +105,7 @@ def analyze_uploaded_image(uploaded_file, prompt):
         img = Image.open(uploaded_file)
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=[img, prompt]
         )
         return response.text
