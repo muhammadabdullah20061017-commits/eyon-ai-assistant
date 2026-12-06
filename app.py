@@ -1,4 +1,4 @@
-# Project Title: EYON - Cloud Voice, Vision & Study AI Assistant
+# Project Title: EYON - Cloud Voice, Vision & AI Personal Assistant
 # Author: Muhammad Abdullah Razzaq
 # Program: BS Data Science (UET Lahore, Faisalabad Campus)
 
@@ -6,7 +6,6 @@ import os
 import io
 import time
 import datetime
-import math
 import webbrowser
 import streamlit as st
 import speech_recognition as sr
@@ -15,21 +14,8 @@ from gtts import gTTS
 # Page setup
 st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
-NOTES_FILE = "eyon_notes.txt"
 TASKS_FILE = "eyon_tasks.txt"
-QUIZ_FILE = "study_notes.txt"
 MEMORY_FILE = "eyon_memory.txt"
-
-# Knowledge base dictionary for basic questions
-knowledge_base = {
-    "how are you": "I am functioning at 100% efficiency! How can I help you today?",
-    "who made you": "I was created by Muhammad Abdullah Razzaq as a Python programming project.",
-    "what is python": "Python is a simple, powerful programming language used for automation and data science.",
-    "what is data science": "Data Science is the field of analyzing data to find useful patterns and insights.",
-    "what is ai": "AI (Artificial Intelligence) means making computers smart enough to assist humans.",
-    "thank you": "You are most welcome! Let me know if you need anything else.",
-    "thanks": "Happy to help anytime!"
-}
 
 # Websites dictionary
 websites = {
@@ -62,12 +48,6 @@ if "last_reply_audio" not in st.session_state:
     st.session_state.last_reply_audio = None
 if "timer_seconds" not in st.session_state:
     st.session_state.timer_seconds = 0
-if "quiz_list" not in st.session_state:
-    st.session_state.quiz_list = []
-if "quiz_index" not in st.session_state:
-    st.session_state.quiz_index = 0
-if "quiz_score" not in st.session_state:
-    st.session_state.quiz_score = 0
 
 
 # Cloud Voice output function using gTTS
@@ -113,7 +93,7 @@ def analyze_uploaded_image(uploaded_file, prompt):
         return f"Could not analyze image: {e}"
 
 
-# General AI brain to answer any question
+# General AI brain to answer any question or math problem
 def ask_ai_brain(question):
     api_key = ""
     try:
@@ -128,7 +108,10 @@ def ask_ai_brain(question):
         from google import genai
 
         client = genai.Client(api_key=api_key)
-        prompt = "You are EYON, a smart personal AI assistant. Answer clearly in 2 to 3 short sentences: " + question
+        prompt = (
+            "You are EYON, a smart personal AI assistant created by Muhammad Abdullah Razzaq. "
+            "Answer clearly in 2 to 3 short sentences: " + question
+        )
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=prompt
@@ -266,22 +249,7 @@ def get_greeting(name):
         greeting = "Good Afternoon"
     else:
         greeting = "Good Evening"
-    return f"{greeting}, {name}! Type a command or click the mic below to speak."
-
-
-# Read saved notes
-def get_notes_text():
-    try:
-        with open(NOTES_FILE, "r", encoding="utf-8") as file:
-            notes = [line.strip() for line in file.readlines() if line.strip() != ""]
-        if len(notes) == 0:
-            return "Your notebook is currently empty."
-        output = "Your Saved Notes:\n"
-        for index, note in enumerate(notes, start=1):
-            output += f"  {index}. {note}\n"
-        return output.strip()
-    except FileNotFoundError:
-        return "You haven't saved any notes yet. Type 'save note' to add one!"
+    return f"{greeting}, {name}! Ask me anything or click the mic below to speak."
 
 
 # Read To-Do tasks
@@ -299,83 +267,19 @@ def get_tasks_text():
         return "Your To-Do list is empty. Type 'add task' to add a task!"
 
 
-# Start quiz from saved study notes
-def start_study_quiz():
-    try:
-        with open(QUIZ_FILE, "r", encoding="utf-8") as file:
-            questions = []
-            for line in file.readlines():
-                if ":" in line:
-                    parts = line.split(":", 1)
-                    q = parts[0].strip()
-                    a = parts[1].strip()
-                    if q != "" and a != "":
-                        questions.append((q, a))
-        if len(questions) == 0:
-            return "No study notes found! Click **Add Quiz Notes** in the sidebar first."
-        st.session_state.quiz_list = questions
-        st.session_state.quiz_index = 0
-        st.session_state.quiz_score = 0
-        st.session_state.chat_state = "taking_quiz"
-        return f"Quiz Started! Total Questions: {len(questions)}\n\n**Q1:** {questions[0][0]}"
-    except FileNotFoundError:
-        return "No study notes found! Click **Add Quiz Notes** in the sidebar first."
-
-
 # Help menu text
 def get_help_text():
     return (
         "Here is everything I can do:\n"
-        "- **Ask Any Question** -> Ask EYON anything (AI-powered answers)\n"
+        "- **Ask Any Question or Math** -> AI-powered answers to anything\n"
         "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
         "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
-        "- **add quiz notes / start quiz** -> Paste paper notes & take a live quiz\n"
         "- **add task / show tasks / done task / clear tasks** -> To-Do task manager\n"
         "- **set timer 10 seconds** -> Live countdown timer on screen\n"
         "- **send whatsapp / email to [name] [message]** -> Quick messaging links\n"
-        "- **calculate** -> Math solver (e.g. 10+5 or sqrt 25)\n"
         "- **YouTube / Wikipedia / Google Search**\n"
-        "- **save note / show notes / clear notes**\n"
         "- **time / date** -> Check current time and date"
     )
-
-
-# Basic math calculator
-def solve_math(command):
-    expr = command.replace("**", " POW ")
-    for symbol in ["+", "-", "*", "/"]:
-        expr = expr.replace(symbol, f" {symbol} ")
-    expr = expr.replace("POW", "**")
-    parts = expr.split()
-
-    try:
-        if len(parts) == 2 and parts[0] == "sqrt":
-            num = float(parts[1])
-            if num < 0:
-                return "Cannot find square root of a negative number."
-            return f"Square root of {num} = {round(math.sqrt(num), 2)}"
-        elif len(parts) == 3:
-            num1 = float(parts[0])
-            op = parts[1]
-            num2 = float(parts[2])
-            if op == "+":
-                return f"Result = {num1 + num2}"
-            elif op == "-":
-                return f"Result = {num1 - num2}"
-            elif op == "*":
-                return f"Result = {num1 * num2}"
-            elif op == "/":
-                if num2 == 0:
-                    return "Error! Division by zero is not allowed."
-                return f"Result = {round(num1 / num2, 2)}"
-            elif op == "**":
-                return f"{num1} raised to power {num2} = {math.pow(num1, num2)}"
-            else:
-                return "Invalid operator. Use +, -, *, /, **, or sqrt."
-        else:
-            return "Invalid format! Try like: 10 + 5, 10+5, 2**3, or sqrt 25"
-    except ValueError:
-        return "Invalid numbers! Please enter numbers only."
 
 
 # Search on YouTube, Wikipedia, or Google
@@ -439,66 +343,6 @@ def generate_reply(raw_text, uploaded_image=None):
         st.session_state.chat_state = "normal"
         return save_memory_item(raw_text)
 
-    # Save study notes for quiz
-    if chat_state == "save_quiz_notes":
-        st.session_state.chat_state = "normal"
-        lines = raw_text.strip().split("\n")
-        saved_count = 0
-        with open(QUIZ_FILE, "w", encoding="utf-8") as file:
-            for line in lines:
-                if ":" in line:
-                    parts = line.split(":", 1)
-                    q = parts[0].strip()
-                    a = parts[1].strip()
-                    if q != "" and a != "":
-                        file.write(f"{q} : {a}\n")
-                        saved_count += 1
-        if saved_count == 0:
-            return "No valid lines found! Please paste notes in `Question : Answer` format."
-        return f"Saved {saved_count} questions from your notes! Type **'start quiz'** to begin your test."
-
-    # Taking quiz state
-    if chat_state == "taking_quiz":
-        questions = st.session_state.quiz_list
-        idx = st.session_state.quiz_index
-        correct_ans = questions[idx][1].lower()
-        user_ans = command
-
-        if user_ans != "" and (user_ans in correct_ans or correct_ans in user_ans):
-            st.session_state.quiz_score += 1
-            feedback = "Correct!"
-        else:
-            feedback = f"Wrong! Correct answer: **{questions[idx][1]}**"
-
-        idx += 1
-        if idx < len(questions):
-            st.session_state.quiz_index = idx
-            next_q = questions[idx][0]
-            return f"{feedback}\n\n**Q{idx + 1}:** {next_q}"
-        else:
-            st.session_state.chat_state = "normal"
-            total = len(questions)
-            score = st.session_state.quiz_score
-            return f"{feedback}\n\nQuiz Finished! Your Final Score: **{score} / {total}**"
-
-    # Save personal note
-    if chat_state == "save_note":
-        st.session_state.chat_state = "normal"
-        if raw_text.strip() == "":
-            return "Empty note cancelled."
-        timestamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
-        with open(NOTES_FILE, "a", encoding="utf-8") as file:
-            file.write(f"[{timestamp}] {raw_text.strip()}\n")
-        return "Saved! Your note is safely stored in my memory."
-
-    if chat_state == "clear_notes":
-        st.session_state.chat_state = "normal"
-        if command == "yes":
-            with open(NOTES_FILE, "w", encoding="utf-8") as file:
-                file.write("")
-            return "All notes have been cleared."
-        return "Cancelled. Your notes are safe."
-
     # Add To-Do task
     if chat_state == "add_task":
         st.session_state.chat_state = "normal"
@@ -526,10 +370,6 @@ def generate_reply(raw_text, uploaded_image=None):
             return "Task number not found."
         except FileNotFoundError:
             return "No tasks found."
-
-    if chat_state == "calc":
-        st.session_state.chat_state = "normal"
-        return solve_math(command)
 
     # Smart Image / Screenshot Analyzer check
     image_keywords = [
@@ -563,17 +403,7 @@ def generate_reply(raw_text, uploaded_image=None):
     elif command in ["hi", "hello", "hey", "salam", "assalam o alaikum"]:
         return f"Hello {user_name}! How can I help you today?"
     elif "who are you" in command or "your name" in command:
-        return "I am EYON, your Cloud Voice, Vision and Study personal assistant."
-    elif "add quiz" in command or "quiz notes" in command or "study notes" in command or "paper notes" in command:
-        st.session_state.chat_state = "save_quiz_notes"
-        return (
-            "Paste your test/paper notes below in **Question : Answer** format (one per line):\n\n"
-            "Example:\n"
-            "What is Python : Programming language\n"
-            "CPU stands for : Central Processing Unit"
-        )
-    elif "start quiz" in command or "quiz me" in command or "take quiz" in command or "test me" in command:
-        return start_study_quiz()
+        return "I am EYON, your Cloud Voice, Vision and AI personal assistant."
     elif "add task" in command or "new task" in command:
         st.session_state.chat_state = "add_task"
         return "Write or speak the task you want to add to your To-Do list:"
@@ -594,27 +424,10 @@ def generate_reply(raw_text, uploaded_image=None):
         return f"The current time is {datetime.datetime.now().strftime('%I:%M %p')}."
     elif "date" in command or "day" in command or "today" in command:
         return f"Today is {datetime.datetime.now().strftime('%A, %d %B %Y')}."
-    elif "calculate" in command or "calculator" in command or "math" in command:
-        st.session_state.chat_state = "calc"
-        return "Enter calculation, for example 12 + 8 or sqrt 64:"
     elif any(word in command for word in ["youtube", "wikipedia", "google", "search", "open", "play", "lagao", "tilawat", "video"]):
         web_reply = search_and_open(command)
         if web_reply:
             return web_reply
-    elif "save note" in command or "add note" in command:
-        st.session_state.chat_state = "save_note"
-        return "Write or speak the note you want to save:"
-    elif "show note" in command or "read note" in command or "my note" in command:
-        return get_notes_text()
-    elif "clear note" in command or "delete note" in command:
-        st.session_state.chat_state = "clear_notes"
-        return "Are you sure you want to delete all notes? Type yes or no."
-
-    if command in knowledge_base:
-        return knowledge_base[command]
-    for question, answer in knowledge_base.items():
-        if question in command:
-            return answer
 
     # Search Smart Memory before asking general AI
     mem_reply = search_memory(command)
@@ -626,7 +439,7 @@ def generate_reply(raw_text, uploaded_image=None):
 
 # Streamlit web interface
 st.title("EYON - Personal AI Assistant")
-st.caption("Cloud Voice, Vision & Study Assistant | Created by Muhammad Abdullah Razzaq")
+st.caption("Cloud Voice, Vision & AI Assistant | Created by Muhammad Abdullah Razzaq")
 
 quick_command = None
 
@@ -659,11 +472,7 @@ with st.sidebar:
         quick_command = "show memory"
 
     st.divider()
-    st.subheader("Study & Tasks")
-    if st.button("Add Quiz Notes", use_container_width=True):
-        quick_command = "add quiz notes"
-    if st.button("Start Quiz", use_container_width=True):
-        quick_command = "start quiz"
+    st.subheader("To-Do Tasks")
     if st.button("Add Task", use_container_width=True):
         quick_command = "add task"
     if st.button("My Tasks", use_container_width=True):
@@ -675,10 +484,6 @@ with st.sidebar:
         quick_command = "time"
     if st.button("Timer (10s)", use_container_width=True):
         quick_command = "set timer 10 seconds"
-    if st.button("Calculator", use_container_width=True):
-        quick_command = "calculate"
-    if st.button("My Notes", use_container_width=True):
-        quick_command = "show notes"
     if st.button("All Commands", use_container_width=True):
         quick_command = "help"
 
