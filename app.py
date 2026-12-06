@@ -6,16 +6,21 @@ import os
 import io
 import time
 import datetime
-import webbrowser
+from urllib.parse import quote, quote_plus
 import streamlit as st
 import speech_recognition as sr
 from gtts import gTTS
+from PIL import Image
 
 # Page setup
 st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
+MODEL_NAME = "gemini-3.5-flash-lite"  # change this one line if the model name stops working
+
+# Pakistan time (UTC+5). Cloud servers use UTC, so we set the time zone ourselves.
+PK_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5))
 
 # Websites dictionary
 websites = {
@@ -27,30 +32,58 @@ websites = {
 }
 
 # Contacts dictionary for WhatsApp and Email
+# (Placeholder numbers/emails used so private details are safe on public GitHub)
 contacts = {
-    "abdullah": {"phone": "923098244867", "email": "muhammadabdullah20061017@gmail.com"},
+    "abdullah": {"phone": "923001234567", "email": "abdullah@gmail.com"},
     "ahmed": {"phone": "923017654321", "email": "ahmed@gmail.com"},
     "sister": {"phone": "923021112233", "email": "sister@gmail.com"}
 }
 
-# Session state variables
-if "messages" not in st.session_state:
-    st.session_state.messages = [
-        {"role": "assistant", "content": "Hello! Welcome to EYON AI Assistant. What is your name?"}
-    ]
-if "user_name" not in st.session_state:
-    st.session_state.user_name = "Boss"
-if "chat_state" not in st.session_state:
-    st.session_state.chat_state = "ask_name"
-if "last_audio" not in st.session_state:
-    st.session_state.last_audio = None
-if "last_reply_audio" not in st.session_state:
-    st.session_state.last_reply_audio = None
-if "timer_seconds" not in st.session_state:
-    st.session_state.timer_seconds = 0
+# Session state variables (created only once)
+defaults = {
+    "messages": [{"role": "assistant", "content": "Hello! Welcome to EYON AI Assistant. What is your name?"}],
+    "user_name": "Boss",
+    "chat_state": "ask_name",
+    "last_audio": None,
+    "last_reply_audio": None,
+    "timer_seconds": 0,
+}
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
 
-# Cloud Voice output function using gTTS
+def now_pakistan():
+    return datetime.datetime.now(PK_TIMEZONE)
+
+
+# ---------- Small helpers for text files ----------
+def read_lines(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as file:
+        return [line.strip() for line in file if line.strip() != ""]
+
+
+def write_lines(path, lines):
+    with open(path, "w", encoding="utf-8") as file:
+        for line in lines:
+            file.write(line + "\n")
+
+
+def add_line(path, text):
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(text + "\n")
+
+
+def numbered_list(title, items):
+    text = title + "\n"
+    for number, item in enumerate(items, start=1):
+        text += f"  {number}. {item}\n"
+    return text.strip()
+
+
+# ---------- Cloud Voice output using gTTS ----------
 def make_voice_audio(text, voice_on):
     if not voice_on:
         return None
@@ -64,12 +97,8 @@ def make_voice_audio(text, voice_on):
         return None
 
 
-# Smart Image and Screenshot Analyzer using Gemini AI
-def analyze_uploaded_image(uploaded_file, prompt):
-    if uploaded_file is None:
-        return "Please upload an image or screenshot from the sidebar first!"
-
-    api_key = ""
+# ---------- Gemini AI (one function used for both text and images) ----------
+def ask_gemini(contents):
     try:
         api_key = st.secrets["GEMINI_API_KEY"]
     except Exception:
@@ -80,104 +109,71 @@ def analyze_uploaded_image(uploaded_file, prompt):
 
     try:
         from google import genai
-        from PIL import Image
-
-        img = Image.open(uploaded_file)
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=[img, prompt]
-        )
-        return response.text
-    except Exception as e:
-        return f"Could not analyze image: {e}"
-
-
-# General AI brain to answer any question or math problem
-def ask_ai_brain(question):
-    api_key = ""
-    try:
-        api_key = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        api_key = os.environ.get("GEMINI_API_KEY", "")
-
-    if api_key == "":
-        return "Please add `GEMINI_API_KEY` in Streamlit App Secrets to ask general questions."
-
-    try:
-        from google import genai
-
-        client = genai.Client(api_key=api_key)
-        prompt = (
-            "You are EYON, a smart personal AI assistant created by Muhammad Abdullah Razzaq. "
-            "Answer clearly in 2 to 3 short sentences: " + question
-        )
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt
-        )
+        response = client.models.generate_content(model=MODEL_NAME, contents=contents)
         return response.text
     except Exception as e:
         return f"Sorry, AI could not answer right now: {e}"
 
 
-# Smart Memory functions
+def analyze_uploaded_image(uploaded_file, prompt):
+    if uploaded_file is None:
+        return "Please upload an image or screenshot from the sidebar first!"
+    return ask_gemini([Image.open(uploaded_file), prompt])
+
+
+def ask_ai_brain(question):
+    prompt = (
+        "You are EYON, a smart personal AI assistant created by Muhammad Abdullah Razzaq. "
+        "Answer clearly in 2 to 3 short sentences: " + question
+    )
+    return ask_gemini(prompt)
+
+
+# ---------- Smart Memory ----------
 def save_memory_item(text):
     clean = text.strip()
     if clean == "":
         return "Nothing to remember."
-    with open(MEMORY_FILE, "a", encoding="utf-8") as file:
-        file.write(clean + "\n")
+    add_line(MEMORY_FILE, clean)
     return f"Got it! I will remember: **{clean}**"
 
 
 def get_all_memories():
-    try:
-        with open(MEMORY_FILE, "r", encoding="utf-8") as file:
-            items = [line.strip() for line in file.readlines() if line.strip() != ""]
-        if len(items) == 0:
-            return "My memory is empty. Type 'remember ...' to save something!"
-        output = "Here is what I remember:\n"
-        for i, item in enumerate(items, start=1):
-            output += f"  {i}. {item}\n"
-        return output.strip()
-    except FileNotFoundError:
+    items = read_lines(MEMORY_FILE)
+    if len(items) == 0:
         return "My memory is empty. Type 'remember ...' to save something!"
+    return numbered_list("Here is what I remember:", items)
 
 
 def search_memory(question):
-    try:
-        with open(MEMORY_FILE, "r", encoding="utf-8") as file:
-            items = [line.strip() for line in file.readlines() if line.strip() != ""]
-    except FileNotFoundError:
-        return None
-
     ignore_words = {
-        "what", "is", "my", "the", "a", "an", "who", "when", "where",
-        "tell", "me", "about", "do", "you", "remember", "kya", "hai", "mera", "meri", "kab"
+        "what", "is", "my", "the", "a", "an", "who", "when", "where", "how", "why",
+        "tell", "me", "about", "do", "you", "remember", "in", "on", "at", "to",
+        "for", "of", "and", "or", "with", "from", "can", "please", "batao",
+        "mujhe", "mughay", "kya", "hai", "mera", "meri", "kab"
     }
-    q_words = [w for w in question.split() if w not in ignore_words]
+    q_words = [w for w in question.split() if w not in ignore_words and len(w) > 1]
     if len(q_words) == 0:
         return None
 
     best_match = None
     best_score = 0
-    for item in items:
-        item_lower = item.lower()
+    for item in read_lines(MEMORY_FILE):
         score = 0
         for w in q_words:
-            if w in item_lower:
+            if w in item.lower():
                 score += 1
         if score > best_score:
             best_score = score
             best_match = item
 
-    if best_match is not None and best_score > 0:
+    if best_match is not None:
         return f"From my memory: **{best_match}**"
     return None
 
 
-# Send WhatsApp or Email message using browser links
+# ---------- WhatsApp / Email links ----------
 def send_message_helper(command):
     person = None
     for name in contacts:
@@ -189,28 +185,27 @@ def send_message_helper(command):
         return "Contact not found! Add name in contacts list (e.g. Abdullah, Ahmed, Sister)."
 
     msg = "Hello!"
-    for marker in ["that ", "message ", f"{person} "]:
+    for marker in ["that ", "message ", "about ", f"{person} "]:
         if marker in command:
             parts = command.split(marker, 1)
             if parts[1].strip() != "":
                 msg = parts[1].strip()
                 break
 
-    clean_msg = msg.replace(" ", "%20")
+    clean_msg = quote(msg)  # makes the text safe for a web link
 
     if "email" in command or "mail" in command:
         email_id = contacts[person]["email"]
         gmail_url = f"https://mail.google.com/mail/?view=cm&fs=1&to={email_id}&su=Message%20from%20EYON&body={clean_msg}"
         return f"Click below to open Gmail for **{person.title()}** with message '{msg}':\n\n[Open Gmail Compose]({gmail_url})"
-    else:
-        phone_no = contacts[person]["phone"]
-        wa_url = f"https://web.whatsapp.com/send?phone={phone_no}&text={clean_msg}"
-        return f"Click below to open WhatsApp for **{person.title()}** with message '{msg}':\n\n[Open WhatsApp Web]({wa_url})"
+
+    phone_no = contacts[person]["phone"]
+    wa_url = f"https://web.whatsapp.com/send?phone={phone_no}&text={clean_msg}"
+    return f"Click below to open WhatsApp for **{person.title()}** with message '{msg}':\n\n[Open WhatsApp Web]({wa_url})"
 
 
-# Live screen countdown timer setup
+# ---------- Live countdown timer ----------
 def setup_countdown_timer(command):
-    words = command.split()
     word_numbers = {
         "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
         "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -218,9 +213,13 @@ def setup_countdown_timer(command):
     }
     amount = None
 
-    for w in words:
+    for w in command.split():
+        w_clean = w.rstrip("s")
         if w.isdigit():
             amount = int(w)
+            break
+        elif w_clean.isdigit():
+            amount = int(w_clean)
             break
         elif w in word_numbers:
             amount = word_numbers[w]
@@ -240,9 +239,9 @@ def setup_countdown_timer(command):
     return f"Starting live countdown for {amount} {unit_label}!"
 
 
-# Greeting based on current hour
+# ---------- Greeting, tasks and help ----------
 def get_greeting(name):
-    hour = datetime.datetime.now().hour
+    hour = now_pakistan().hour
     if hour < 12:
         greeting = "Good Morning"
     elif hour < 18:
@@ -252,22 +251,13 @@ def get_greeting(name):
     return f"{greeting}, {name}! Ask me anything or click the mic below to speak."
 
 
-# Read To-Do tasks
 def get_tasks_text():
-    try:
-        with open(TASKS_FILE, "r", encoding="utf-8") as file:
-            tasks = [line.strip() for line in file.readlines() if line.strip() != ""]
-        if len(tasks) == 0:
-            return "Your To-Do list is empty. Type 'add task' to add a task!"
-        output = "Your To-Do Tasks:\n"
-        for index, task in enumerate(tasks, start=1):
-            output += f"  {index}. {task}\n"
-        return output.strip()
-    except FileNotFoundError:
+    tasks = read_lines(TASKS_FILE)
+    if len(tasks) == 0:
         return "Your To-Do list is empty. Type 'add task' to add a task!"
+    return numbered_list("Your To-Do Tasks:", tasks)
 
 
-# Help menu text
 def get_help_text():
     return (
         "Here is everything I can do:\n"
@@ -282,7 +272,7 @@ def get_help_text():
     )
 
 
-# Search on YouTube, Wikipedia, or Google
+# ---------- Search on YouTube, Wikipedia, or Google ----------
 def search_and_open(command):
     words = command.split()
     if words and words[0] in ["search", "open", "play", "show"]:
@@ -293,38 +283,37 @@ def search_and_open(command):
         "par", "pe", "se", "sa", "ki", "ka", "ke", "dikhao", "lagao",
         "chalao", "karo", "youtube", "wikipedia", "google"
     }
-    clean_words = [w for w in words if w not in filler_words]
-    topic = " ".join(clean_words).strip()
-    query = topic.replace(" ", "+")
+    topic = " ".join([w for w in words if w not in filler_words]).strip()
 
+    # Pick the website: its name, home page and search link
     if "youtube" in command or command.startswith("play ") or "lagao" in command or "tilawat" in command or "video" in command:
-        if topic == "":
-            return "Click to open YouTube: [Open YouTube](https://www.youtube.com)"
-        url = f"https://www.youtube.com/results?search_query={query}"
-        return f"Results for **'{topic}'** on YouTube: [Open YouTube Search]({url})"
-
+        site = "YouTube"
+        home = "https://www.youtube.com"
+        search_link = "https://www.youtube.com/results?search_query="
     elif "wikipedia" in command:
-        if topic == "":
-            return "Click to open Wikipedia: [Open Wikipedia](https://www.wikipedia.org)"
-        url = f"https://en.wikipedia.org/wiki/Special:Search?search={query}"
-        return f"Results for **'{topic}'** on Wikipedia: [Open Wikipedia Search]({url})"
-
+        site = "Wikipedia"
+        home = "https://www.wikipedia.org"
+        search_link = "https://en.wikipedia.org/wiki/Special:Search?search="
     elif "google" in command or command.startswith("search "):
-        if topic == "":
-            return "Click to open Google: [Open Google](https://www.google.com)"
-        url = f"https://www.google.com/search?q={query}"
-        return f"Results for **'{topic}'** on Google: [Open Google Search]({url})"
+        site = "Google"
+        home = "https://www.google.com"
+        search_link = "https://www.google.com/search?q="
+    else:
+        for site_name, url in websites.items():
+            if site_name in command:
+                return f"Click to open {site_name.capitalize()}: [Open {site_name.capitalize()}]({url})"
+        return None
 
-    for site_name, url in websites.items():
-        if site_name in command:
-            return f"Click to open {site_name.capitalize()}: [Open {site_name.capitalize()}]({url})"
-
-    return None
+    if topic == "":
+        return f"Click to open {site}: [Open {site}]({home})"
+    return f"Results for **'{topic}'** on {site}: [Open {site} Search]({search_link}{quote_plus(topic)})"
 
 
-# Main reply function
+# ---------- Main reply function ----------
 def generate_reply(raw_text, uploaded_image=None):
     command = raw_text.lower().strip().rstrip("?!.")
+    words = command.split()
+    is_short = len(words) <= 6  # long sentences are real questions, so they go to the AI
     user_name = st.session_state.user_name
     chat_state = st.session_state.chat_state
 
@@ -338,38 +327,33 @@ def generate_reply(raw_text, uploaded_image=None):
         st.session_state.chat_state = "normal"
         return get_greeting(st.session_state.user_name)
 
-    # Save memory state
+    # Waiting for the memory text
     if chat_state == "save_memory":
         st.session_state.chat_state = "normal"
         return save_memory_item(raw_text)
 
-    # Add To-Do task
+    # Waiting for the new task text
     if chat_state == "add_task":
         st.session_state.chat_state = "normal"
         if raw_text.strip() == "":
             return "Empty task cancelled."
-        with open(TASKS_FILE, "a", encoding="utf-8") as file:
-            file.write(f"[ ] {raw_text.strip()}\n")
+        add_line(TASKS_FILE, f"[ ] {raw_text.strip()}")
         return f"Task added: **{raw_text.strip()}**"
 
-    # Mark To-Do task as Done
+    # Waiting for the task number to mark as Done
     if chat_state == "done_task":
         st.session_state.chat_state = "normal"
         if not command.isdigit():
             return "Please enter a valid task number."
+        tasks = read_lines(TASKS_FILE)
         task_num = int(command) - 1
-        try:
-            with open(TASKS_FILE, "r", encoding="utf-8") as file:
-                tasks = [line.strip() for line in file.readlines() if line.strip() != ""]
-            if 0 <= task_num < len(tasks):
-                tasks[task_num] = tasks[task_num].replace("[ ]", "[Done]", 1)
-                with open(TASKS_FILE, "w", encoding="utf-8") as file:
-                    for t in tasks:
-                        file.write(t + "\n")
-                return f"Marked task {task_num + 1} as Done!"
-            return "Task number not found."
-        except FileNotFoundError:
+        if len(tasks) == 0:
             return "No tasks found."
+        if 0 <= task_num < len(tasks):
+            tasks[task_num] = tasks[task_num].replace("[ ]", "[Done]", 1)
+            write_lines(TASKS_FILE, tasks)
+            return f"Marked task {task_num + 1} as Done!"
+        return "Task number not found."
 
     # Smart Image / Screenshot Analyzer check
     image_keywords = [
@@ -382,19 +366,16 @@ def generate_reply(raw_text, uploaded_image=None):
 
     # Smart Memory commands
     if command.startswith("remember "):
-        fact = raw_text.strip()[9:].strip()
-        return save_memory_item(fact)
+        return save_memory_item(raw_text.strip()[9:])
     elif command.startswith("yaad rakho "):
-        fact = raw_text.strip()[11:].strip()
-        return save_memory_item(fact)
+        return save_memory_item(raw_text.strip()[11:])
     elif command in ["remember", "save memory", "add memory"]:
         st.session_state.chat_state = "save_memory"
         return "What should I remember? Type or speak it now:"
     elif "show memory" in command or "my memory" in command or "what do you remember" in command:
         return get_all_memories()
     elif "clear memory" in command or "forget everything" in command:
-        with open(MEMORY_FILE, "w", encoding="utf-8") as file:
-            file.write("")
+        write_lines(MEMORY_FILE, [])
         return "All saved memories have been cleared."
 
     # Normal command checks
@@ -402,6 +383,8 @@ def generate_reply(raw_text, uploaded_image=None):
         return get_help_text()
     elif command in ["hi", "hello", "hey", "salam", "assalam o alaikum"]:
         return f"Hello {user_name}! How can I help you today?"
+    elif "my name" in command:
+        return f"Your name is **{user_name}**!"
     elif "who are you" in command or "your name" in command:
         return "I am EYON, your Cloud Voice, Vision and AI personal assistant."
     elif "add task" in command or "new task" in command:
@@ -413,17 +396,16 @@ def generate_reply(raw_text, uploaded_image=None):
         st.session_state.chat_state = "done_task"
         return get_tasks_text() + "\n\nType the **task number** to mark as Done:"
     elif "clear task" in command or "delete task" in command:
-        with open(TASKS_FILE, "w", encoding="utf-8") as file:
-            file.write("")
+        write_lines(TASKS_FILE, [])
         return "All To-Do tasks have been cleared."
     elif "timer" in command:
         return setup_countdown_timer(command)
     elif "whatsapp" in command or "email" in command or "message" in command:
         return send_message_helper(command)
-    elif "time" in command:
-        return f"The current time is {datetime.datetime.now().strftime('%I:%M %p')}."
-    elif "date" in command or "day" in command or "today" in command:
-        return f"Today is {datetime.datetime.now().strftime('%A, %d %B %Y')}."
+    elif is_short and "time" in words:
+        return f"The current time is {now_pakistan().strftime('%I:%M %p')}."
+    elif is_short and ("date" in words or "day" in words or "today" in words):
+        return f"Today is {now_pakistan().strftime('%A, %d %B %Y')}."
     elif any(word in command for word in ["youtube", "wikipedia", "google", "search", "open", "play", "lagao", "tilawat", "video"]):
         web_reply = search_and_open(command)
         if web_reply:
@@ -437,7 +419,7 @@ def generate_reply(raw_text, uploaded_image=None):
     return ask_ai_brain(raw_text)
 
 
-# Streamlit web interface
+# ---------- Streamlit web interface ----------
 st.title("EYON - Personal AI Assistant")
 st.caption("Cloud Voice, Vision & AI Assistant | Created by Muhammad Abdullah Razzaq")
 
@@ -464,28 +446,18 @@ with st.sidebar:
         if st.button("Analyze Image", use_container_width=True):
             quick_command = "analyze image and explain what is in it clearly"
 
-    st.divider()
-    st.subheader("Smart Memory")
-    if st.button("Save Memory", use_container_width=True):
-        quick_command = "save memory"
-    if st.button("Show Memory", use_container_width=True):
-        quick_command = "show memory"
-
-    st.divider()
-    st.subheader("To-Do Tasks")
-    if st.button("Add Task", use_container_width=True):
-        quick_command = "add task"
-    if st.button("My Tasks", use_container_width=True):
-        quick_command = "show tasks"
-
-    st.divider()
-    st.subheader("Quick Actions")
-    if st.button("Current Time", use_container_width=True):
-        quick_command = "time"
-    if st.button("Timer (10s)", use_container_width=True):
-        quick_command = "set timer 10 seconds"
-    if st.button("All Commands", use_container_width=True):
-        quick_command = "help"
+    # Each section has a list of (button text, command it sends)
+    quick_buttons = {
+        "Smart Memory": [("Save Memory", "save memory"), ("Show Memory", "show memory")],
+        "To-Do Tasks": [("Add Task", "add task"), ("My Tasks", "show tasks")],
+        "Quick Actions": [("Current Time", "time"), ("Timer (10s)", "set timer 10 seconds"), ("All Commands", "help")],
+    }
+    for section_name, buttons in quick_buttons.items():
+        st.divider()
+        st.subheader(section_name)
+        for button_text, button_command in buttons:
+            if st.button(button_text, use_container_width=True):
+                quick_command = button_command
 
 # Show chat messages
 for msg in st.session_state.messages:
