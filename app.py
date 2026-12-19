@@ -1,7 +1,3 @@
-# Project Title: EYON - Cloud Voice, Vision & AI Personal Assistant
-# Author: Muhammad Abdullah Razzaq
-# Program: BS Data Science (UET Lahore, Faisalabad Campus)
-
 import os
 import io
 import time
@@ -12,17 +8,14 @@ import speech_recognition as sr
 from gtts import gTTS
 from PIL import Image
 
-# Page setup
 st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
-MODEL_NAME = "gemini-3.5-flash-lite"  # change this one line if the model name stops working
+MODEL_NAME = "gemini-helium"  # Higher accuracy & thinking than flash-lite (works with same GEMINI_API_KEY)
 
-# Pakistan time (UTC+5). Cloud servers use UTC, so we set the time zone ourselves.
 PK_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5))
 
-# Websites dictionary
 websites = {
     "youtube": "https://www.youtube.com",
     "google": "https://www.google.com",
@@ -31,15 +24,12 @@ websites = {
     "gmail": "https://mail.google.com"
 }
 
-# Contacts dictionary for WhatsApp and Email
-# (Placeholder numbers/emails used so private details are safe on public GitHub)
 contacts = {
-    "abdullah": {"phone": "923001234567", "email": "abdullah@gmail.com"},
+    "abdullah": {"phone": "923098244867", "email": "muhammadabdullah20061017@gmail.com"},
     "ahmed": {"phone": "923017654321", "email": "ahmed@gmail.com"},
     "sister": {"phone": "923021112233", "email": "sister@gmail.com"}
 }
 
-# Session state variables (created only once)
 defaults = {
     "messages": [{"role": "assistant", "content": "Hello! Welcome to EYON AI Assistant. What is your name?"}],
     "user_name": "Boss",
@@ -52,29 +42,23 @@ for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
-
 def now_pakistan():
     return datetime.datetime.now(PK_TIMEZONE)
 
-
-# ---------- Small helpers for text files ----------
 def read_lines(path):
     if not os.path.exists(path):
         return []
     with open(path, "r", encoding="utf-8") as file:
         return [line.strip() for line in file if line.strip() != ""]
 
-
 def write_lines(path, lines):
     with open(path, "w", encoding="utf-8") as file:
         for line in lines:
             file.write(line + "\n")
 
-
 def add_line(path, text):
     with open(path, "a", encoding="utf-8") as file:
         file.write(text + "\n")
-
 
 def numbered_list(title, items):
     text = title + "\n"
@@ -82,8 +66,6 @@ def numbered_list(title, items):
         text += f"  {number}. {item}\n"
     return text.strip()
 
-
-# ---------- Cloud Voice output using gTTS ----------
 def make_voice_audio(text, voice_on):
     if not voice_on:
         return None
@@ -96,9 +78,7 @@ def make_voice_audio(text, voice_on):
     except Exception:
         return None
 
-
-# ---------- Gemini AI (one function used for both text and images) ----------
-def ask_gemini(contents):
+def ask_gemini(contents, use_search=True):
     try:
         api_key = st.secrets["GEMINI_API_KEY"]
     except Exception:
@@ -109,28 +89,56 @@ def ask_gemini(contents):
 
     try:
         from google import genai
+        from google.genai import types
+
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(model=MODEL_NAME, contents=contents)
+
+        if use_search:
+            config = types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.2,
+            )
+        else:
+            config = types.GenerateContentConfig(
+                temperature=0.2,
+            )
+
+        response = client.models.generate_content(
+            model=MODEL_NAME,
+            contents=contents,
+            config=config,
+        )
         return response.text
     except Exception as e:
         return f"Sorry, AI could not answer right now: {e}"
 
-
 def analyze_uploaded_image(uploaded_file, prompt):
     if uploaded_file is None:
         return "Please upload an image or screenshot from the sidebar first!"
-    return ask_gemini([Image.open(uploaded_file), prompt])
-
+    return ask_gemini([Image.open(uploaded_file), prompt], use_search=False)
 
 def ask_ai_brain(question):
+    history_text = ""
+    # Current question ko chhor kar pichlay 10 messages (lagbhag 5 Q&A turns) lo
+    recent_messages = st.session_state.messages[:-1][-10:]
+
+    for msg in recent_messages:
+        if msg["role"] == "user":
+            history_text += f"User: {msg['content']}\n"
+        else:
+            history_text += f"EYON: {msg['content']}\n"
+
     prompt = (
         "You are EYON, a smart personal AI assistant created by Muhammad Abdullah Razzaq. "
-        "Answer clearly in 2 to 3 short sentences: " + question
+        "Think carefully before answering. "
+        "Use the previous conversation below to understand context and answer follow-up questions. "
+        "Answer accurately and clearly: keep simple answers short, and explain complex or math questions step by step. "
+        "If you are not sure about something, say so instead of guessing.\n\n"
+        f"Previous conversation:\n{history_text}\n"
+        f"Current User Question: {question}"
     )
-    return ask_gemini(prompt)
+    return ask_gemini(prompt, use_search=True)
 
-
-# ---------- Smart Memory ----------
 def save_memory_item(text):
     clean = text.strip()
     if clean == "":
@@ -138,20 +146,18 @@ def save_memory_item(text):
     add_line(MEMORY_FILE, clean)
     return f"Got it! I will remember: **{clean}**"
 
-
 def get_all_memories():
     items = read_lines(MEMORY_FILE)
     if len(items) == 0:
         return "My memory is empty. Type 'remember ...' to save something!"
     return numbered_list("Here is what I remember:", items)
 
-
 def search_memory(question):
     ignore_words = {
         "what", "is", "my", "the", "a", "an", "who", "when", "where", "how", "why",
         "tell", "me", "about", "do", "you", "remember", "in", "on", "at", "to",
         "for", "of", "and", "or", "with", "from", "can", "please", "batao",
-        "mujhe", "mughay", "kya", "hai", "mera", "meri", "kab"
+        "mujhe", "mughay", "kya", "hai", "mera", "meri", "mere", "kab", "yaad"
     }
     q_words = [w for w in question.split() if w not in ignore_words and len(w) > 1]
     if len(q_words) == 0:
@@ -172,8 +178,6 @@ def search_memory(question):
         return f"From my memory: **{best_match}**"
     return None
 
-
-# ---------- WhatsApp / Email links ----------
 def send_message_helper(command):
     person = None
     for name in contacts:
@@ -192,7 +196,7 @@ def send_message_helper(command):
                 msg = parts[1].strip()
                 break
 
-    clean_msg = quote(msg)  # makes the text safe for a web link
+    clean_msg = quote(msg)
 
     if "email" in command or "mail" in command:
         email_id = contacts[person]["email"]
@@ -203,8 +207,6 @@ def send_message_helper(command):
     wa_url = f"https://web.whatsapp.com/send?phone={phone_no}&text={clean_msg}"
     return f"Click below to open WhatsApp for **{person.title()}** with message '{msg}':\n\n[Open WhatsApp Web]({wa_url})"
 
-
-# ---------- Live countdown timer ----------
 def setup_countdown_timer(command):
     word_numbers = {
         "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
@@ -238,8 +240,6 @@ def setup_countdown_timer(command):
     st.session_state.timer_seconds = total_seconds
     return f"Starting live countdown for {amount} {unit_label}!"
 
-
-# ---------- Greeting, tasks and help ----------
 def get_greeting(name):
     hour = now_pakistan().hour
     if hour < 12:
@@ -250,29 +250,25 @@ def get_greeting(name):
         greeting = "Good Evening"
     return f"{greeting}, {name}! Ask me anything or click the mic below to speak."
 
-
 def get_tasks_text():
     tasks = read_lines(TASKS_FILE)
     if len(tasks) == 0:
         return "Your To-Do list is empty. Type 'add task' to add a task!"
     return numbered_list("Your To-Do Tasks:", tasks)
 
-
 def get_help_text():
     return (
         "Here is everything I can do:\n"
-        "- **Ask Any Question or Math** -> AI-powered answers to anything\n"
+        "- **Ask Any Question or Math** -> AI-powered answers with Google Search & chat context\n"
         "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
         "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
         "- **add task / show tasks / done task / clear tasks** -> To-Do task manager\n"
         "- **set timer 10 seconds** -> Live countdown timer on screen\n"
         "- **send whatsapp / email to [name] [message]** -> Quick messaging links\n"
-        "- **YouTube / Wikipedia / Google Search**\n"
+        "- **open / play / search [topic] on YouTube / Wikipedia / Google**\n"
         "- **time / date** -> Check current time and date"
     )
 
-
-# ---------- Search on YouTube, Wikipedia, or Google ----------
 def search_and_open(command):
     words = command.split()
     if words and words[0] in ["search", "open", "play", "show"]:
@@ -285,7 +281,6 @@ def search_and_open(command):
     }
     topic = " ".join([w for w in words if w not in filler_words]).strip()
 
-    # Pick the website: its name, home page and search link
     if "youtube" in command or command.startswith("play ") or "lagao" in command or "tilawat" in command or "video" in command:
         site = "YouTube"
         home = "https://www.youtube.com"
@@ -308,8 +303,6 @@ def search_and_open(command):
         return f"Click to open {site}: [Open {site}]({home})"
     return f"Results for **'{topic}'** on {site}: [Open {site} Search]({search_link}{quote_plus(topic)})"
 
-
-# ---------- Main reply function ----------
 def generate_reply(raw_text, uploaded_image=None):
     command = raw_text.lower().strip().rstrip("?!.")
     words = command.split()
@@ -327,12 +320,10 @@ def generate_reply(raw_text, uploaded_image=None):
         st.session_state.chat_state = "normal"
         return get_greeting(st.session_state.user_name)
 
-    # Waiting for the memory text
     if chat_state == "save_memory":
         st.session_state.chat_state = "normal"
         return save_memory_item(raw_text)
 
-    # Waiting for the new task text
     if chat_state == "add_task":
         st.session_state.chat_state = "normal"
         if raw_text.strip() == "":
@@ -340,7 +331,6 @@ def generate_reply(raw_text, uploaded_image=None):
         add_line(TASKS_FILE, f"[ ] {raw_text.strip()}")
         return f"Task added: **{raw_text.strip()}**"
 
-    # Waiting for the task number to mark as Done
     if chat_state == "done_task":
         st.session_state.chat_state = "normal"
         if not command.isdigit():
@@ -355,7 +345,6 @@ def generate_reply(raw_text, uploaded_image=None):
             return f"Marked task {task_num + 1} as Done!"
         return "Task number not found."
 
-    # Smart Image / Screenshot Analyzer check
     image_keywords = [
         "image", "photo", "pic", "picture", "screenshot", "screen",
         "analyze", "explain", "read", "solve", "error", "diagram",
@@ -364,7 +353,6 @@ def generate_reply(raw_text, uploaded_image=None):
     if "analyze image" in command or (uploaded_image is not None and any(w in command for w in image_keywords)):
         return analyze_uploaded_image(uploaded_image, raw_text)
 
-    # Smart Memory commands
     if command.startswith("remember "):
         return save_memory_item(raw_text.strip()[9:])
     elif command.startswith("yaad rakho "):
@@ -378,12 +366,11 @@ def generate_reply(raw_text, uploaded_image=None):
         write_lines(MEMORY_FILE, [])
         return "All saved memories have been cleared."
 
-    # Normal command checks
     if command == "help":
         return get_help_text()
     elif command in ["hi", "hello", "hey", "salam", "assalam o alaikum"]:
         return f"Hello {user_name}! How can I help you today?"
-    elif "my name" in command:
+    elif command in ["my name", "what is my name", "mera naam kya hai"]:
         return f"Your name is **{user_name}**!"
     elif "who are you" in command or "your name" in command:
         return "I am EYON, your Cloud Voice, Vision and AI personal assistant."
@@ -398,34 +385,35 @@ def generate_reply(raw_text, uploaded_image=None):
     elif "clear task" in command or "delete task" in command:
         write_lines(TASKS_FILE, [])
         return "All To-Do tasks have been cleared."
-    elif "timer" in command:
+    elif "set timer" in command or (is_short and "timer" in words):
         return setup_countdown_timer(command)
-    elif "whatsapp" in command or "email" in command or "message" in command:
+    elif command.startswith(("send whatsapp", "send email", "send message", "whatsapp ", "email ", "message ")):
         return send_message_helper(command)
     elif is_short and "time" in words:
         return f"The current time is {now_pakistan().strftime('%I:%M %p')}."
     elif is_short and ("date" in words or "day" in words or "today" in words):
         return f"Today is {now_pakistan().strftime('%A, %d %B %Y')}."
-    elif any(word in command for word in ["youtube", "wikipedia", "google", "search", "open", "play", "lagao", "tilawat", "video"]):
+    elif command.startswith(("open ", "play ", "search ", "youtube ", "google ", "wikipedia ")) or (
+        is_short and any(w in words for w in ["youtube", "wikipedia", "google", "lagao", "tilawat", "video"])
+    ):
         web_reply = search_and_open(command)
         if web_reply:
             return web_reply
 
-    # Search Smart Memory before asking general AI
-    mem_reply = search_memory(command)
-    if mem_reply:
-        return mem_reply
+    # Sirf personal memory sawalon ke liye memory file check karo, taake normal AI sawal block na hon
+    personal_words = {"my", "mera", "meri", "mere", "remember", "yaad"}
+    if is_short and any(w in words for w in personal_words):
+        mem_reply = search_memory(command)
+        if mem_reply:
+            return mem_reply
 
     return ask_ai_brain(raw_text)
 
-
-# ---------- Streamlit web interface ----------
 st.title("EYON - Personal AI Assistant")
 st.caption("Cloud Voice, Vision & AI Assistant | Created by Muhammad Abdullah Razzaq")
 
 quick_command = None
 
-# Sidebar controls and quick buttons
 with st.sidebar:
     st.header("Controls")
     voice_enabled = st.toggle("Voice Reply ON", value=True)
@@ -446,7 +434,6 @@ with st.sidebar:
         if st.button("Analyze Image", use_container_width=True):
             quick_command = "analyze image and explain what is in it clearly"
 
-    # Each section has a list of (button text, command it sends)
     quick_buttons = {
         "Smart Memory": [("Save Memory", "save memory"), ("Show Memory", "show memory")],
         "To-Do Tasks": [("Add Task", "add task"), ("My Tasks", "show tasks")],
@@ -459,17 +446,14 @@ with st.sidebar:
             if st.button(button_text, use_container_width=True):
                 quick_command = button_command
 
-# Show chat messages
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# Play cloud voice reply in browser
 if st.session_state.last_reply_audio is not None:
     st.audio(st.session_state.last_reply_audio, format="audio/mp3", autoplay=True)
     st.session_state.last_reply_audio = None
 
-# Run live countdown timer on screen if triggered
 if st.session_state.timer_seconds > 0:
     secs = st.session_state.timer_seconds
     st.session_state.timer_seconds = 0
@@ -480,7 +464,6 @@ if st.session_state.timer_seconds > 0:
     timer_box.success("Time's Up!")
     st.balloons()
 
-# Voice input widget
 audio_value = st.audio_input("Click mic to speak")
 spoken_prompt = None
 
@@ -500,10 +483,8 @@ if audio_value is not None:
         except Exception as e:
             st.error(f"Microphone error: {e}")
 
-# Text chat input box
 typed_prompt = st.chat_input("Ask EYON anything...")
 
-# Pick whichever input the user gave
 final_input = typed_prompt or spoken_prompt or quick_command
 
 if final_input:
