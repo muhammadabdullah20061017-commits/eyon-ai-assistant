@@ -12,7 +12,8 @@ st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
-MODEL_NAME = "gemini-helium"  # Higher accuracy & thinking than flash-lite (works with same GEMINI_API_KEY)
+MODEL_NAME = "gemini-helium"  # Best free-tier accuracy (no Google Search tool needed)
+FALLBACK_MODEL = "gemini-3.5-flash-lite"  # Auto-backup if free-tier rate limit hits
 
 PK_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5))
 
@@ -78,7 +79,7 @@ def make_voice_audio(text, voice_on):
     except Exception:
         return None
 
-def ask_gemini(contents, use_search=True):
+def ask_gemini(contents):
     try:
         api_key = st.secrets["GEMINI_API_KEY"]
     except Exception:
@@ -89,33 +90,31 @@ def ask_gemini(contents, use_search=True):
 
     try:
         from google import genai
-        from google.genai import types
-
         client = genai.Client(api_key=api_key)
-
-        if use_search:
-            config = types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                temperature=0.2,
-            )
-        else:
-            config = types.GenerateContentConfig(
-                temperature=0.2,
-            )
-
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
-            config=config,
         )
         return response.text
     except Exception as e:
+        error_text = str(e)
+        if "429" in error_text or "RESOURCE_EXHAUSTED" in error_text:
+            try:
+                from google import genai
+                client = genai.Client(api_key=api_key)
+                response = client.models.generate_content(
+                    model=FALLBACK_MODEL,
+                    contents=contents,
+                )
+                return response.text
+            except Exception as e2:
+                return f"Sorry, free-tier limit reached right now. Please wait 1 minute and try again. ({e2})"
         return f"Sorry, AI could not answer right now: {e}"
 
 def analyze_uploaded_image(uploaded_file, prompt):
     if uploaded_file is None:
         return "Please upload an image or screenshot from the sidebar first!"
-    return ask_gemini([Image.open(uploaded_file), prompt], use_search=False)
+    return ask_gemini([Image.open(uploaded_file), prompt])
 
 def ask_ai_brain(question):
     history_text = ""
@@ -137,7 +136,7 @@ def ask_ai_brain(question):
         f"Previous conversation:\n{history_text}\n"
         f"Current User Question: {question}"
     )
-    return ask_gemini(prompt, use_search=True)
+    return ask_gemini(prompt)
 
 def save_memory_item(text):
     clean = text.strip()
@@ -259,7 +258,7 @@ def get_tasks_text():
 def get_help_text():
     return (
         "Here is everything I can do:\n"
-        "- **Ask Any Question or Math** -> AI-powered answers with Google Search & chat context\n"
+        "- **Ask Any Question or Math** -> AI-powered answers with chat context\n"
         "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
         "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
         "- **add task / show tasks / done task / clear tasks** -> To-Do task manager\n"
