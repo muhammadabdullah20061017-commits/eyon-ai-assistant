@@ -54,20 +54,158 @@ for key, value in defaults.items():
 def now_pakistan():
     return datetime.datetime.now(PK_TIMEZONE)
 
+# ---------- Storage (Google Sheets permanently, with safe local .txt fallback) ----------
+def get_gsheet_workbook():
+    """Connect to Google Sheets if secrets are set; otherwise return None safely."""
+    try:
+        if "gcp_service_account" not in st.secrets or "GSHEET_ID" not in st.secrets:
+            return None
+        import gspread
+        from google.oauth2.service_account import Credentials
+
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = Credentials.from_service_account_info(
+            dict(st.secrets["gcp_service_account"]),
+            scopes=scopes,
+        )
+        client = gspread.authorize(creds)
+        return client.open_by_key(st.secrets["GSHEET_ID"])
+    except Exception:
+        return None
+
+def get_or_create_tab(workbook, tab_name, header):
+    try:
+        sheet = workbook.worksheet(tab_name)
+    except Exception:
+        sheet = workbook.add_worksheet(title=tab_name, rows=200, cols=len(header))
+        sheet.append_row(header)
+    return sheet
+
 def read_lines(path):
+    wb = get_gsheet_workbook()
+    if wb is not None:
+        try:
+            if path == TASKS_FILE:
+                sheet = get_or_create_tab(wb, "Tasks", ["DateTime", "Status", "Task"])
+                rows = sheet.get_all_values()[1:]  # skip header row
+                items = []
+                for row in rows:
+                    if len(row) >= 3 and row[2].strip() != "":
+                        dt_text = row[0].strip()
+                        status = row[1].strip() or "[ ]"
+                        task_text = row[2].strip()
+                        if dt_text != "":
+                            items.append(f"{dt_text} | {status} {task_text}")
+                        else:
+                            items.append(f"{status} {task_text}")
+                return items
+            elif path == MEMORY_FILE:
+                sheet = get_or_create_tab(wb, "Memory", ["CreatedAt", "Memory"])
+                rows = sheet.get_all_values()[1:]
+                return [row[1].strip() for row in rows if len(row) >= 2 and row[1].strip() != ""]
+        except Exception:
+            pass
+
     if not os.path.exists(path):
         return []
     with open(path, "r", encoding="utf-8") as file:
         return [line.strip() for line in file if line.strip() != ""]
 
+def parse_task_line(line):
+    """Split a task line into (datetime_str, status, task_text)."""
+    dt_str = ""
+    rest = line.strip()
+    if " | " in rest:
+        dt_str, rest = rest.split(" | ", 1)
+        dt_str = dt_str.strip()
+        rest = rest.strip()
+    if rest.startswith("[Done]"):
+        status = "[Done]"
+        task_text = rest[6:].strip()
+    elif rest.startswith("[ ]"):
+        status = "[ ]"
+        task_text = rest[3:].strip()
+    else:
+        status = "[ ]"
+        task_text = rest
+    return dt_str, status, task_text
+
 def write_lines(path, lines):
+    wb = get_gsheet_workbook()
+    if wb is not None:
+        try:
+            if path == TASKS_FILE:
+                sheet = get_or_create_tab(wb, "Tasks", ["DateTime", "Status", "Task"])
+                data = [["DateTime", "Status", "Task"]]
+                for line in lines:
+                    dt_str, status, task_text = parse_task_line(line)
+                    data.append([dt_str, status, task_text])
+                sheet.clear()
+                sheet.update("A1", data)
+                return
+            elif path == MEMORY_FILE:
+                sheet = get_or_create_tab(wb, "Memory", ["CreatedAt", "Memory"])
+                now_str = now_pakistan().strftime("%Y-%m-%d %H:%M")
+                data = [["CreatedAt", "Memory"]] + [[now_str, item] for item in lines]
+                sheet.clear()
+                sheet.update("A1", data)
+                return
+        except Exception:
+            pass
+
     with open(path, "w", encoding="utf-8") as file:
         for line in lines:
             file.write(line + "\n")
 
 def add_line(path, text):
+    wb = get_gsheet_workbook()
+    if wb is not None:
+        try:
+            if path == TASKS_FILE:
+                sheet = get_or_create_tab(wb, "Tasks", ["DateTime", "Status", "Task"])
+                dt_str, status, task_text = parse_task_line(text)
+                sheet.append_row([dt_str, status, task_text])
+                return
+            elif path == MEMORY_FILE:
+                sheet = get_or_create_tab(wb, "Memory", ["CreatedAt", "Memory"])
+                now_str = now_pakistan().strftime("%Y-%m-%d %H:%M")
+                sheet.append_row([now_str, text.strip()])
+                return
+        except Exception:
+            pass
+
     with open(path, "a", encoding="utf-8") as file:
         file.write(text + "\n")
+
+def make_gcal_link(task_text, dt_obj):
+    """Create a one-click Google Calendar link for phone notifications."""
+    start_str = dt_obj.strftime("%Y%m%dT%H%M00")
+    end_obj = dt_obj + datetime.timedelta(minutes=30)
+    end_str = end_obj.strftime("%Y%m%dT%H%M00")
+    title = quote(task_text)
+    return f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={title}&dates={start_str}/{end_str}&ctz=Asia/Karachi"
+
+def get_due_reminders():
+    """Find overdue, due-now, and due-today tasks using Pakistan time."""
+    now = now_pakistan()
+    alerts = []
+    for line in read_lines(TASKS_FILE):
+        dt_str, status, task_text = parse_task_line(line)
+        if status == "[Done]" or dt_str == "":
+            continue
+        try:
+            due = datetime.datetime.strptime(dt_str, "%Y-%m-%d %H:%M").replace(tzinfo=PK_TIMEZONE)
+        except ValueError:
+            continue
+
+        if due <= now:
+            alerts.append(f"**Due Now / Overdue ({dt_str}):** {task_text}")
+        elif due.date() == now.date():
+            alerts.append(f"**Due Today ({due.strftime('%I:%M %p')}):** {task_text}")
+    return alerts
 
 def numbered_list(title, items):
     text = title + "\n"
@@ -133,7 +271,17 @@ def ask_gemini(contents, use_deep_thinking=False):
                 continue
             return f"Sorry, AI could not answer right now: {last_error}"
 
-    return "Sorry, all AI models are busy right now. Please try again in a few seconds."
+    # Final safety retry: wait 2 seconds and try the fastest model once more
+    try:
+        time.sleep(2)
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=contents,
+            config=config,
+        )
+        return response.text
+    except Exception:
+        return "Sorry, all AI models are busy right now. Please try again in a few seconds."
 
 def analyze_uploaded_image(uploaded_file, prompt, force_deep=False):
     if uploaded_file is None:
@@ -279,16 +427,28 @@ def get_greeting(name):
 def get_tasks_text():
     tasks = read_lines(TASKS_FILE)
     if len(tasks) == 0:
-        return "Your To-Do list is empty. Type 'add task' to add a task!"
-    return numbered_list("Your To-Do Tasks:", tasks)
+        return "Your To-Do list is empty. Use **Add Task** or the sidebar reminder form to add one!"
+    output = "Your To-Do Tasks:"
+    for number, line in enumerate(tasks, start=1):
+        dt_str, status, task_text = parse_task_line(line)
+        if dt_str != "":
+            try:
+                due_obj = datetime.datetime.strptime(dt_str, "%Y-%m-%d %H:%M").replace(tzinfo=PK_TIMEZONE)
+                gcal_url = make_gcal_link(task_text, due_obj)
+                output += f"\n  {number}. {status} {task_text} — *Due: {dt_str}* ([Calendar]({gcal_url}))"
+            except ValueError:
+                output += f"\n  {number}. {status} {task_text} — *Due: {dt_str}*"
+        else:
+            output += f"\n  {number}. {status} {task_text}"
+    return output
 
 def get_help_text():
     return (
         "Here is everything I can do:\n"
-        "- **Ask Any Question or Math** -> AI-powered answers with chat context\n"
+        "- **Ask Any Question or Math** -> Smart AI routing (Fast + Deep Thinking)\n"
         "- **Upload Image/Screenshot** -> Analyze photos, notes, or errors with AI\n"
         "- **remember [fact] / show memory / clear memory** -> Smart AI memory\n"
-        "- **add task / show tasks / done task / clear tasks** -> To-Do task manager\n"
+        "- **add task / show tasks / done task / clear tasks** -> To-Do tasks & reminders\n"
         "- **set timer 10 seconds** -> Live countdown timer on screen\n"
         "- **send whatsapp / email to [name] [message]** -> Quick messaging links\n"
         "- **open / play / search [topic] on YouTube / Wikipedia / Google**\n"
@@ -366,7 +526,8 @@ def generate_reply(raw_text, uploaded_image=None, force_deep=False):
         if len(tasks) == 0:
             return "No tasks found."
         if 0 <= task_num < len(tasks):
-            tasks[task_num] = tasks[task_num].replace("[ ]", "[Done]", 1)
+            dt_str, status, task_text = parse_task_line(tasks[task_num])
+            tasks[task_num] = f"{dt_str} | [Done] {task_text}" if dt_str else f"[Done] {task_text}"
             write_lines(TASKS_FILE, tasks)
             return f"Marked task {task_num + 1} as Done!"
         return "Task number not found."
@@ -402,7 +563,7 @@ def generate_reply(raw_text, uploaded_image=None, force_deep=False):
         return "I am EYON, your Cloud Voice, Vision and AI personal assistant."
     elif "add task" in command or "new task" in command:
         st.session_state.chat_state = "add_task"
-        return "Write or speak the task you want to add to your To-Do list:"
+        return "Write or speak the task you want to add to your To-Do list (or use the sidebar form to set a date & time reminder):"
     elif "show task" in command or "my task" in command or "todo" in command or "to-do" in command:
         return get_tasks_text()
     elif "done task" in command or "complete task" in command:
@@ -435,8 +596,14 @@ def generate_reply(raw_text, uploaded_image=None, force_deep=False):
 
     return ask_ai_brain(raw_text, force_deep=force_deep)
 
+# ---------- Streamlit UI ----------
 st.title("EYON - Personal AI Assistant")
 st.caption("Cloud Voice, Vision & AI Assistant | Created by Muhammad Abdullah Razzaq")
+
+# Show live reminder banner for due/overdue/today tasks
+due_alerts = get_due_reminders()
+if len(due_alerts) > 0:
+    st.warning("Task Reminders:\n" + "\n".join([f"- {a}" for a in due_alerts]))
 
 quick_command = None
 
@@ -444,6 +611,11 @@ with st.sidebar:
     st.header("Controls")
     voice_enabled = st.toggle("Voice Reply ON", value=True)
     deep_thinking = st.toggle("Deep Thinking Mode", value=False, help="ON for hard math, coding & reasoning questions")
+
+    if get_gsheet_workbook() is not None:
+        st.caption("Storage: Google Sheets (Permanent)")
+    else:
+        st.caption("Storage: Local Temp File (Add Google Sheets secrets for permanent save)")
 
     if st.button("New Chat", use_container_width=True):
         st.session_state.messages = [
@@ -460,6 +632,24 @@ with st.sidebar:
         st.image(uploaded_image, width=180)
         if st.button("Analyze Image", use_container_width=True):
             quick_command = "analyze image and explain what is in it clearly"
+
+    st.divider()
+    st.subheader("Add Task with Reminder")
+    with st.form("reminder_task_form", clear_on_submit=True):
+        new_task_text = st.text_input("Task name")
+        new_task_date = st.date_input("Due date", value=now_pakistan().date())
+        new_task_time = st.time_input("Due time", value=now_pakistan().time().replace(second=0, microsecond=0))
+        submitted = st.form_submit_button("Save Task & Reminder", use_container_width=True)
+        if submitted and new_task_text.strip() != "":
+            due_dt = datetime.datetime.combine(new_task_date, new_task_time, tzinfo=PK_TIMEZONE)
+            due_str = due_dt.strftime("%Y-%m-%d %H:%M")
+            add_line(TASKS_FILE, f"{due_str} | [ ] {new_task_text.strip()}")
+            gcal_url = make_gcal_link(new_task_text.strip(), due_dt)
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": f"Task saved: **{new_task_text.strip()}** (*Due: {due_str}*)\n\n[Add to Google Calendar for phone alert]({gcal_url})"
+            })
+            st.rerun()
 
     quick_buttons = {
         "Smart Memory": [("Save Memory", "save memory"), ("Show Memory", "show memory")],
