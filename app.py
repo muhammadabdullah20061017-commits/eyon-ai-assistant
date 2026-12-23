@@ -13,8 +13,8 @@ st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
 MODELS = [
-    "gemini-helium",          # Best free-tier accuracy (no Google Search tool needed)
-    "gemini-3.5-flash-lite",  # Auto-backup if primary is busy (503) or rate-limited (429)
+    "gemini-3.5-flash-lite",  # Fastest & reliable primary model for live demos
+    "gemini-helium",          # High-accuracy backup if primary is busy (503/429)
     "gemini-3.8-flash",       # Extra backup if both above are temporarily unavailable
 ]
 
@@ -92,7 +92,9 @@ def ask_gemini(contents):
         return "API Key not found! Please add `GEMINI_API_KEY` in Streamlit App Secrets."
 
     from google import genai
+    from google.genai import types
     client = genai.Client(api_key=api_key)
+    config = types.GenerateContentConfig(temperature=0.2)
 
     last_error = ""
     for model_name in MODELS:
@@ -100,13 +102,13 @@ def ask_gemini(contents):
             response = client.models.generate_content(
                 model=model_name,
                 contents=contents,
+                config=config,
             )
             return response.text
         except Exception as e:
             last_error = str(e)
-            # Temporary overload (503) ya rate limit (429) ho to agla model try karo
+            # Temporary overload (503) ya rate limit (429) ho to foran agla model try karo
             if any(code in last_error for code in ["429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE"]):
-                time.sleep(1)
                 continue
             return f"Sorry, AI could not answer right now: {last_error}"
 
@@ -129,11 +131,12 @@ def ask_ai_brain(question):
             history_text += f"EYON: {msg['content']}\n"
 
     prompt = (
-        "You are EYON, a smart personal AI assistant created by Muhammad Abdullah Razzaq. "
-        "Think carefully before answering. "
-        "Use the previous conversation below to understand context and answer follow-up questions. "
-        "Answer accurately and clearly: keep simple answers short, and explain complex or math questions step by step. "
-        "If you are not sure about something, say so instead of guessing.\n\n"
+        "You are EYON, a smart and accurate personal AI assistant created by Muhammad Abdullah Razzaq. "
+        "Reply in the same language as the user (English, Urdu, or Roman Urdu). "
+        "Use the previous conversation below to understand context and follow-up questions. "
+        "Give factually accurate, well-structured answers: keep simple facts short (2-3 sentences), "
+        "and explain math, coding, science, or conceptual questions clearly step by step. "
+        "Double-check calculations and logic before answering. Never guess or make up facts—if you are not sure, say so clearly.\n\n"
         f"Previous conversation:\n{history_text}\n"
         f"Current User Question: {question}"
     )
@@ -389,9 +392,9 @@ def generate_reply(raw_text, uploaded_image=None):
         return setup_countdown_timer(command)
     elif command.startswith(("send whatsapp", "send email", "send message", "whatsapp ", "email ", "message ")):
         return send_message_helper(command)
-    elif is_short and "time" in words:
+    elif command in ["time", "current time", "what time", "what is the time", "time now", "time kya hai", "kya time hai"]:
         return f"The current time is {now_pakistan().strftime('%I:%M %p')}."
-    elif is_short and ("date" in words or "day" in words or "today" in words):
+    elif command in ["date", "today", "today date", "today's date", "what date", "what is the date", "what is today", "what day is today", "what day is it", "aaj ki date", "aaj kya din hai"]:
         return f"Today is {now_pakistan().strftime('%A, %d %B %Y')}."
     elif command.startswith(("open ", "play ", "search ", "youtube ", "google ", "wikipedia ")) or (
         is_short and any(w in words for w in ["youtube", "wikipedia", "google", "lagao", "tilawat", "video"])
@@ -489,7 +492,8 @@ final_input = typed_prompt or spoken_prompt or quick_command
 
 if final_input:
     st.session_state.messages.append({"role": "user", "content": final_input})
-    reply = generate_reply(final_input, uploaded_image)
+    with st.spinner("EYON is thinking..."):
+        reply = generate_reply(final_input, uploaded_image)
     st.session_state.messages.append({"role": "assistant", "content": reply})
     st.session_state.last_reply_audio = make_voice_audio(reply, voice_enabled)
     st.rerun()
