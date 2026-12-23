@@ -12,10 +12,15 @@ st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
-MODELS = [
-    "gemini-3.5-flash-lite",  # Fastest & reliable primary model for live demos
-    "gemini-helium",          # High-accuracy backup if primary is busy (503/429)
-    "gemini-3.8-flash",       # Extra backup if both above are temporarily unavailable
+FAST_MODELS = [
+    "gemini-3.5-flash-lite",  # Fastest & reliable for simple everyday questions
+    "gemini-helium",          # Backup if busy (503/429)
+    "gemini-3.8-flash",       # Extra backup
+]
+SMART_MODELS = [
+    "gemini-helium",          # Strongest free-tier reasoning for complex questions
+    "gemini-3.8-flash",       # Strong backup if busy (503/429)
+    "gemini-3.5-flash-lite",  # Fast final backup
 ]
 
 PK_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5))
@@ -82,7 +87,22 @@ def make_voice_audio(text, voice_on):
     except Exception:
         return None
 
-def ask_gemini(contents):
+def is_complex_question(text):
+    q = text.lower()
+    complex_keywords = [
+        "solve", "prove", "derive", "calculate", "compute", "equation",
+        "integral", "derivative", "matrix", "probability", "statistics",
+        "algorithm", "complexity", "code", "program", "python", "debug",
+        "error", "fix", "compare", "difference", "advantage", "disadvantage",
+        "explain", "detail", "step by step", "analyze", "why ", "how does",
+        "write a", "mcq", "quiz", "logic", "puzzle"
+    ]
+    has_keyword = any(k in q for k in complex_keywords)
+    is_long = len(q.split()) > 12
+    has_math = any(sym in q for sym in ["+", "-", "*", "/", "=", "^"]) and any(ch.isdigit() for ch in q)
+    return has_keyword or is_long or has_math
+
+def ask_gemini(contents, use_deep_thinking=False):
     try:
         api_key = st.secrets["GEMINI_API_KEY"]
     except Exception:
@@ -96,8 +116,9 @@ def ask_gemini(contents):
     client = genai.Client(api_key=api_key)
     config = types.GenerateContentConfig(temperature=0.2)
 
+    model_list = SMART_MODELS if use_deep_thinking else FAST_MODELS
     last_error = ""
-    for model_name in MODELS:
+    for model_name in model_list:
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -114,12 +135,13 @@ def ask_gemini(contents):
 
     return "Sorry, all AI models are busy right now. Please try again in a few seconds."
 
-def analyze_uploaded_image(uploaded_file, prompt):
+def analyze_uploaded_image(uploaded_file, prompt, force_deep=False):
     if uploaded_file is None:
         return "Please upload an image or screenshot from the sidebar first!"
-    return ask_gemini([Image.open(uploaded_file), prompt])
+    use_deep = force_deep or is_complex_question(prompt)
+    return ask_gemini([Image.open(uploaded_file), prompt], use_deep_thinking=use_deep)
 
-def ask_ai_brain(question):
+def ask_ai_brain(question, force_deep=False):
     history_text = ""
     # Current question ko chhor kar pichlay 10 messages (lagbhag 5 Q&A turns) lo
     recent_messages = st.session_state.messages[:-1][-10:]
@@ -130,6 +152,7 @@ def ask_ai_brain(question):
         else:
             history_text += f"EYON: {msg['content']}\n"
 
+    use_deep = force_deep or is_complex_question(question)
     prompt = (
         "You are EYON, a smart and accurate personal AI assistant created by Muhammad Abdullah Razzaq. "
         "Reply in the same language as the user (English, Urdu, or Roman Urdu). "
@@ -140,7 +163,7 @@ def ask_ai_brain(question):
         f"Previous conversation:\n{history_text}\n"
         f"Current User Question: {question}"
     )
-    return ask_gemini(prompt)
+    return ask_gemini(prompt, use_deep_thinking=use_deep)
 
 def save_memory_item(text):
     clean = text.strip()
@@ -306,7 +329,7 @@ def search_and_open(command):
         return f"Click to open {site}: [Open {site}]({home})"
     return f"Results for **'{topic}'** on {site}: [Open {site} Search]({search_link}{quote_plus(topic)})"
 
-def generate_reply(raw_text, uploaded_image=None):
+def generate_reply(raw_text, uploaded_image=None, force_deep=False):
     command = raw_text.lower().strip().rstrip("?!.")
     words = command.split()
     is_short = len(words) <= 6  # long sentences are real questions, so they go to the AI
@@ -354,7 +377,7 @@ def generate_reply(raw_text, uploaded_image=None):
         "tasveer", "samjhao", "parho", "dekho", "what is this"
     ]
     if "analyze image" in command or (uploaded_image is not None and any(w in command for w in image_keywords)):
-        return analyze_uploaded_image(uploaded_image, raw_text)
+        return analyze_uploaded_image(uploaded_image, raw_text, force_deep=force_deep)
 
     if command.startswith("remember "):
         return save_memory_item(raw_text.strip()[9:])
@@ -410,7 +433,7 @@ def generate_reply(raw_text, uploaded_image=None):
         if mem_reply:
             return mem_reply
 
-    return ask_ai_brain(raw_text)
+    return ask_ai_brain(raw_text, force_deep=force_deep)
 
 st.title("EYON - Personal AI Assistant")
 st.caption("Cloud Voice, Vision & AI Assistant | Created by Muhammad Abdullah Razzaq")
@@ -420,6 +443,7 @@ quick_command = None
 with st.sidebar:
     st.header("Controls")
     voice_enabled = st.toggle("Voice Reply ON", value=True)
+    deep_thinking = st.toggle("Deep Thinking Mode", value=False, help="ON for hard math, coding & reasoning questions")
 
     if st.button("New Chat", use_container_width=True):
         st.session_state.messages = [
@@ -492,8 +516,10 @@ final_input = typed_prompt or spoken_prompt or quick_command
 
 if final_input:
     st.session_state.messages.append({"role": "user", "content": final_input})
-    with st.spinner("EYON is thinking..."):
-        reply = generate_reply(final_input, uploaded_image)
+    use_smart = deep_thinking or is_complex_question(final_input)
+    spinner_text = "EYON is thinking deeply..." if use_smart else "EYON is answering..."
+    with st.spinner(spinner_text):
+        reply = generate_reply(final_input, uploaded_image, force_deep=deep_thinking)
     st.session_state.messages.append({"role": "assistant", "content": reply})
     st.session_state.last_reply_audio = make_voice_audio(reply, voice_enabled)
     st.rerun()
