@@ -12,8 +12,11 @@ st.set_page_config(page_title="EYON AI Assistant", layout="centered")
 
 TASKS_FILE = "eyon_tasks.txt"
 MEMORY_FILE = "eyon_memory.txt"
-MODEL_NAME = "gemini-helium"  # Best free-tier accuracy (no Google Search tool needed)
-FALLBACK_MODEL = "gemini-3.5-flash-lite"  # Auto-backup if free-tier rate limit hits
+MODELS = [
+    "gemini-helium",          # Best free-tier accuracy (no Google Search tool needed)
+    "gemini-3.5-flash-lite",  # Auto-backup if primary is busy (503) or rate-limited (429)
+    "gemini-3.8-flash",       # Extra backup if both above are temporarily unavailable
+]
 
 PK_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5))
 
@@ -88,28 +91,26 @@ def ask_gemini(contents):
     if api_key == "":
         return "API Key not found! Please add `GEMINI_API_KEY` in Streamlit App Secrets."
 
-    try:
-        from google import genai
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=MODEL_NAME,
-            contents=contents,
-        )
-        return response.text
-    except Exception as e:
-        error_text = str(e)
-        if "429" in error_text or "RESOURCE_EXHAUSTED" in error_text:
-            try:
-                from google import genai
-                client = genai.Client(api_key=api_key)
-                response = client.models.generate_content(
-                    model=FALLBACK_MODEL,
-                    contents=contents,
-                )
-                return response.text
-            except Exception as e2:
-                return f"Sorry, free-tier limit reached right now. Please wait 1 minute and try again. ({e2})"
-        return f"Sorry, AI could not answer right now: {e}"
+    from google import genai
+    client = genai.Client(api_key=api_key)
+
+    last_error = ""
+    for model_name in MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+            )
+            return response.text
+        except Exception as e:
+            last_error = str(e)
+            # Temporary overload (503) ya rate limit (429) ho to agla model try karo
+            if any(code in last_error for code in ["429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE"]):
+                time.sleep(1)
+                continue
+            return f"Sorry, AI could not answer right now: {last_error}"
+
+    return "Sorry, all AI models are busy right now. Please try again in a few seconds."
 
 def analyze_uploaded_image(uploaded_file, prompt):
     if uploaded_file is None:
