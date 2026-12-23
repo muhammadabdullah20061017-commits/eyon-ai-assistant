@@ -55,11 +55,13 @@ def now_pakistan():
     return datetime.datetime.now(PK_TIMEZONE)
 
 # ---------- Storage (Google Sheets permanently, with safe local .txt fallback) ----------
-def get_gsheet_workbook():
-    """Connect to Google Sheets if secrets are set; otherwise return None safely."""
+def get_gsheet_status():
+    """Try connecting to Google Sheets and return (workbook, status_message)."""
     try:
-        if "gcp_service_account" not in st.secrets or "GSHEET_ID" not in st.secrets:
-            return None
+        if "GSHEET_ID" not in st.secrets:
+            return None, "Missing GSHEET_ID in Secrets"
+        if "gcp_service_account" not in st.secrets:
+            return None, "Missing [gcp_service_account] in Secrets"
         import gspread
         from google.oauth2.service_account import Credentials
 
@@ -72,9 +74,14 @@ def get_gsheet_workbook():
             scopes=scopes,
         )
         client = gspread.authorize(creds)
-        return client.open_by_key(st.secrets["GSHEET_ID"])
-    except Exception:
-        return None
+        wb = client.open_by_key(st.secrets["GSHEET_ID"])
+        return wb, "Connected"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+def get_gsheet_workbook():
+    wb, _ = get_gsheet_status()
+    return wb
 
 def get_or_create_tab(workbook, tab_name, header):
     try:
@@ -612,10 +619,11 @@ with st.sidebar:
     voice_enabled = st.toggle("Voice Reply ON", value=True)
     deep_thinking = st.toggle("Deep Thinking Mode", value=False, help="ON for hard math, coding & reasoning questions")
 
-    if get_gsheet_workbook() is not None:
+    wb, gs_status = get_gsheet_status()
+    if wb is not None:
         st.caption("Storage: Google Sheets (Permanent)")
     else:
-        st.caption("Storage: Local Temp File (Add Google Sheets secrets for permanent save)")
+        st.caption(f"Storage: Local Temp File ({gs_status})")
 
     if st.button("New Chat", use_container_width=True):
         st.session_state.messages = [
